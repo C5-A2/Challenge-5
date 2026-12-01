@@ -58,6 +58,8 @@ struct ProfilePromptModal: View {
                     }
                     .padding(.horizontal, AppDimensions.screenHorizontalPadding)
                 }
+
+                bottomActionBar
             }
         }
     }
@@ -66,15 +68,9 @@ struct ProfilePromptModal: View {
 
     private var headerBar: some View {
         HStack {
-            // Left: Close (X) Button
-            CircularIconButton(systemName: "xmark") {
-                if let onDismiss {
-                    onDismiss()
-                } else {
-                    dismiss()
-                }
-            }
-            .accessibilityLabel("Close")
+            // Left: Spacer to keep title centered
+            Color.clear
+                .frame(width: 44, height: 44)
 
             Spacer()
 
@@ -84,14 +80,31 @@ struct ProfilePromptModal: View {
 
             Spacer()
 
-            // Right: Confirm (Checkmark) Button
-            CircularIconButton(systemName: "checkmark", isFilled: true) {
-                onStartProfiling()
+            // Right: Close (X) Button
+            CircularIconButton(systemName: "xmark") {
+                if let onDismiss {
+                    onDismiss()
+                } else {
+                    dismiss()
+                }
             }
-            .accessibilityLabel("Confirm")
+            .accessibilityLabel("Close")
         }
         .padding(.horizontal, AppDimensions.screenHorizontalPadding)
         .padding(.vertical, 8)
+    }
+
+    // MARK: - Bottom Action Bar
+
+    private var bottomActionBar: some View {
+        VStack(spacing: 12) {
+            PrimaryPillButton(title: "Next") {
+                onStartProfiling()
+            }
+        }
+        .padding(.horizontal, AppDimensions.screenHorizontalPadding)
+        .padding(.top, 8)
+        .padding(.bottom, 20)
     }
 
     // MARK: - Steps Section

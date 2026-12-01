@@ -66,7 +66,7 @@ public struct CapsuleTabBar: View {
                     .background {
                         if isSelected {
                             Capsule()
-                                .fill(AppColors.tabSelectionHighlight)
+                                .fill(AppColors.neutralSeparator)
                                 .matchedGeometryEffect(id: "ACTIVE_TAB_PILL", in: tabAnimationNamespace)
                         }
                     }
