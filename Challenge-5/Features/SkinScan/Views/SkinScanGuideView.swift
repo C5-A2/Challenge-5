@@ -32,7 +32,7 @@ struct SkinScanGuideView: View {
     }
 
     private var shouldShowBackButton: Bool {
-        showsBackButton ?? !hasExistingData
+        showsBackButton ?? true
     }
 
     // MARK: - Body

@@ -113,7 +113,7 @@ public struct LibraryView: View {
     // MARK: - Subviews
     
     private var headerBar: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             // Top Row: Circular Icon Button at Top Right (Matches OccasionsHomeView)
             HStack(spacing: 12) {
                 Spacer()
