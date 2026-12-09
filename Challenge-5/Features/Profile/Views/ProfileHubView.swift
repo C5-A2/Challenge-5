@@ -34,7 +34,7 @@ struct ProfileHubView: View {
 
     // MARK: - SwiftData Query & Environment
 
-    @Query private var userProfiles: [UserProfile]
+    @Query(sort: \UserProfile.createdAt, order: .forward) private var userProfiles: [UserProfile]
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Namespace private var tabAnimationNamespace
@@ -44,6 +44,8 @@ struct ProfileHubView: View {
 
     @State private var selectedTab: ProfileTab = .colorSeason
     @State private var activeSheet: ActiveProfileSheet? = nil
+    private let showManualProfileDebug: Bool = false
+    @State private var isShowingDebugSheet: Bool = false
     @State private var selectedBodyPhotoSide: Int = 0 // 0 = Front, 1 = Side, 2 = Torso Length
     @State private var showSkeleton: Bool = true
     @State private var showSlices: Bool = true
@@ -151,6 +153,12 @@ struct ProfileHubView: View {
                     .padding(.horizontal, AppDimensions.screenHorizontalPadding)
                     .padding(.bottom, 12)
 
+                if showManualProfileDebug {
+                    debugAutoFillSection
+                        .padding(.horizontal, AppDimensions.screenHorizontalPadding)
+                        .padding(.bottom, 12)
+                }
+
                 segmentedTabBar
                     .padding(.horizontal, AppDimensions.screenHorizontalPadding)
                     .padding(.bottom, 16)
@@ -171,6 +179,27 @@ struct ProfileHubView: View {
                 SkinScanFlowHostView()
             case .bodyScan:
                 BodyScanFlowHostView()
+            }
+        }
+        .sheet(isPresented: $isShowingDebugSheet, onDismiss: {
+            refreshCachedImages()
+            syncProfileMetricInputs()
+            if selectedTab == .bodyType {
+                runOverlayPoseDetectionIfNeeded(force: true)
+            } else {
+                cachedFrontPose = nil
+                cachedSidePose = nil
+            }
+        }) {
+            TemporaryProfileFormSheet { savedProfile in
+                refreshCachedImages(from: savedProfile)
+                syncProfileMetricInputs()
+                if selectedTab == .bodyType {
+                    runOverlayPoseDetectionIfNeeded(force: true)
+                } else {
+                    cachedFrontPose = nil
+                    cachedSidePose = nil
+                }
             }
         }
         .environment(\.colorScheme, .light)
@@ -201,6 +230,7 @@ struct ProfileHubView: View {
             runOverlayPoseDetectionIfNeeded(force: true)
         }
         .onChange(of: currentProfile?.updatedAt) { _, _ in
+            refreshCachedImages()
             syncProfileMetricInputs()
         }
         .onChange(of: focusedMetricField) { oldField, _ in
@@ -252,6 +282,37 @@ struct ProfileHubView: View {
             .font(AppTypography.titleBold)
             .foregroundStyle(AppColors.espressoTitle)
             .padding(.top, 2)
+    }
+
+    // MARK: - Debug Manual Profile Form Section
+
+    private var debugAutoFillSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                isShowingDebugSheet = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .semibold))
+
+                    Text("Set Profile Manually (Debug)")
+                        .font(.system(size: 14.5, weight: .semibold))
+
+                    Spacer()
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                .background(AppColors.primaryBlack)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     // MARK: - Segmented Tab Bar (Color Season | Body Type)
@@ -644,11 +705,12 @@ struct ProfileHubView: View {
         }
     }
 
-    private func refreshCachedImages() {
+    private func refreshCachedImages(from profileOverride: UserProfile? = nil) {
         #if canImport(UIKit)
-        cachedFaceImage = currentProfile?.facePhotoData.flatMap { UIImage(data: $0) }
-        cachedFrontBodyImage = currentProfile?.frontBodyPhotoData.flatMap { UIImage(data: $0) }
-        cachedSideBodyImage = currentProfile?.sideBodyPhotoData.flatMap { UIImage(data: $0) }
+        let profile = profileOverride ?? currentProfile
+        cachedFaceImage = profile?.facePhotoData.flatMap { UIImage(data: $0) }
+        cachedFrontBodyImage = profile?.frontBodyPhotoData.flatMap { UIImage(data: $0) }
+        cachedSideBodyImage = profile?.sideBodyPhotoData.flatMap { UIImage(data: $0) }
         #endif
     }
 

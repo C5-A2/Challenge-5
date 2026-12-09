@@ -11,27 +11,40 @@ import SwiftData
 import UIKit
 
 /// A temporary profile configuration sheet allowing developers and testers
-/// to choose and persist the user's `ColorSeason`, `BodyType`, `TorsoBalance`, and Front Profile Body Scan photo.
+/// to choose and persist the user's `ColorSeason`, `BodyType`, `TorsoBalance`, Face Scan photo, Front Profile Body Scan photo, and Side Profile Body Scan photo.
 ///
 /// Data saved here is written to the persistent SwiftData `UserProfile` and feeds directly
 /// into `OutfitPromptBuilder`, `OutfitGenerationPipeline`, and Image Playground.
 struct TemporaryProfileFormSheet: View {
     
+    private enum CameraCaptureTarget: Identifiable {
+        case face
+        case frontBody
+        case sideBody
+        var id: Int { hashValue }
+    }
+    
     // MARK: - Environment & SwiftData Query
     
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Query private var userProfiles: [UserProfile]
+    @Query(sort: \UserProfile.createdAt, order: .forward) private var userProfiles: [UserProfile]
     
     // MARK: - Form State
     
     @State private var selectedBodyType: BodyType = .hourglass
     @State private var selectedTorsoBalance: TorsoBalance = .balanced
     @State private var selectedColorSeason: ColorSeason = .trueAutumn
+    @State private var selectedFacePhotoData: Data? = nil
+    @State private var facePhotoPickerItem: PhotosPickerItem? = nil
+    @State private var isProcessingFacePhoto: Bool = false
     @State private var selectedFrontBodyPhotoData: Data? = nil
     @State private var frontPhotoPickerItem: PhotosPickerItem? = nil
-    @State private var isShowingCameraPicker: Bool = false
+    @State private var selectedSideBodyPhotoData: Data? = nil
+    @State private var sidePhotoPickerItem: PhotosPickerItem? = nil
+    @State private var activeCameraTarget: CameraCaptureTarget? = nil
     @State private var isProcessingFrontPhoto: Bool = false
+    @State private var isProcessingSidePhoto: Bool = false
     @State private var isShowingPromptPreview: Bool = false
     @State private var isShowingJSONInjector: Bool = false
     @State private var pastedLLMJSON: String = ""
@@ -89,16 +102,22 @@ struct TemporaryProfileFormSheet: View {
                             // 3. Torso Balance Picker Section
                             torsoBalanceSection
                             
-                            // 4. Front Profile Body Scan Picture Section
+                            // 4. Face Scan Photo Section
+                            faceScanSection
+                            
+                            // 5. Front Profile Body Scan Picture Section
                             frontBodyScanSection
                             
-                            // 5. Live Prompt Inspector (Collapsible)
+                            // 6. Side Profile Body Scan Picture Section
+                            sideBodyScanSection
+                            
+                            // 7. Live Prompt Inspector (Collapsible)
                             promptInspectorSection
                             
-                            // 6. LLM JSON Response Injector (Collapsible - Prompt Testing)
+                            // 8. LLM JSON Response Injector (Collapsible - Prompt Testing)
                             jsonInjectorSection
                             
-                            // 7. Save Button
+                            // 9. Save Button
                             PrimaryPillButton(
                                 title: "Save Profile to Device",
                                 iconSystemName: "checkmark"
@@ -120,16 +139,37 @@ struct TemporaryProfileFormSheet: View {
                 }
             }
             .onAppear(perform: loadCurrentProfile)
+            .onChange(of: facePhotoPickerItem) { _, newItem in
+                guard let newItem else { return }
+                Task {
+                    await loadPickedFacePhoto(from: newItem)
+                }
+            }
             .onChange(of: frontPhotoPickerItem) { _, newItem in
                 guard let newItem else { return }
                 Task {
                     await loadPickedFrontPhoto(from: newItem)
                 }
             }
-            .fullScreenCover(isPresented: $isShowingCameraPicker) {
-                DebugFrontCameraPicker { capturedImage in
+            .onChange(of: sidePhotoPickerItem) { _, newItem in
+                guard let newItem else { return }
+                Task {
+                    await loadPickedSidePhoto(from: newItem)
+                }
+            }
+            .fullScreenCover(item: $activeCameraTarget) { target in
+                DebugCameraPicker(
+                    preferredCameraDevice: target == .face ? .front : .rear
+                ) { capturedImage in
                     Task {
-                        await processSelectedFrontUIImage(capturedImage)
+                        switch target {
+                        case .face:
+                            await processSelectedFaceUIImage(capturedImage)
+                        case .frontBody:
+                            await processSelectedFrontUIImage(capturedImage)
+                        case .sideBody:
+                            await processSelectedSideUIImage(capturedImage)
+                        }
                     }
                 }
                 .ignoresSafeArea()
@@ -527,6 +567,137 @@ struct TemporaryProfileFormSheet: View {
         .padding(.leading, 4)
     }
     
+    // MARK: - Subviews: Face Scan Photo Section
+
+    private var faceScanSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(
+                title: "Face Scan Photo",
+                subtitle: "Select or capture a face portrait for your Color Season wheel and fit rationale"
+            )
+
+            HStack(alignment: .center, spacing: 14) {
+                // Circular Portrait Preview
+                ZStack {
+                    Circle()
+                        .fill(AppColors.cardBackground)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(AppColors.inputBorder, lineWidth: 1)
+                        )
+
+                    if isProcessingFacePhoto {
+                        ProgressView()
+                            .tint(AppColors.espressoTitle)
+                    } else if let data = selectedFacePhotoData,
+                              let uiImage = UIImage(data: data) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 96, height: 96)
+                            .clipShape(Circle())
+                    } else {
+                        VStack(spacing: 4) {
+                            Image(systemName: "person.crop.circle")
+                                .font(.system(size: 28))
+                                .foregroundStyle(AppColors.mutedCaption.opacity(0.6))
+                            Text("No Photo")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(AppColors.mutedCaption)
+                        }
+                    }
+                }
+                .frame(width: 96, height: 96)
+
+                // Picker Actions
+                VStack(alignment: .leading, spacing: 8) {
+                    PhotosPicker(
+                        selection: $facePhotoPickerItem,
+                        matching: .images
+                    ) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "photo.on.rectangle")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Choose from Photos")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(AppColors.primaryBlack)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        Button {
+                            activeCameraTarget = .face
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "camera")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("Take Photo")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Spacer()
+                            }
+                            .foregroundStyle(AppColors.espressoTitle)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(AppColors.cardBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(AppColors.inputBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            if let sampleImg = UIImage(named: "mock_result_2") ?? UIImage(named: "mock_result_1"),
+                               let jpeg = sampleImg.jpegData(compressionQuality: 0.85) {
+                                selectedFacePhotoData = jpeg
+                            }
+                        } label: {
+                            Text("Use Sample")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AppColors.espressoTitle)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(AppColors.circularButtonBackground)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        if selectedFacePhotoData != nil {
+                            Button {
+                                selectedFacePhotoData = nil
+                            } label: {
+                                Text("Clear")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(AppColors.destructiveRed)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(AppColors.cardBackground.opacity(0.55))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(AppColors.inputBorder, lineWidth: 1)
+                    )
+            )
+        }
+    }
+
     // MARK: - Subviews: Front Profile Body Scan Section
 
     private var frontBodyScanSection: some View {
@@ -592,7 +763,7 @@ struct TemporaryProfileFormSheet: View {
 
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
                         Button {
-                            isShowingCameraPicker = true
+                            activeCameraTarget = .frontBody
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "camera")
@@ -658,6 +829,137 @@ struct TemporaryProfileFormSheet: View {
         }
     }
 
+    // MARK: - Subviews: Side Profile Body Scan Section
+
+    private var sideBodyScanSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(
+                title: "Side Profile Body Scan",
+                subtitle: "Select or capture a side full-body photo for body analysis and profile preview"
+            )
+
+            HStack(alignment: .center, spacing: 14) {
+                // Thumbnail Preview
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(AppColors.cardBackground)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(AppColors.inputBorder, lineWidth: 1)
+                        )
+
+                    if isProcessingSidePhoto {
+                        ProgressView()
+                            .tint(AppColors.espressoTitle)
+                    } else if let data = selectedSideBodyPhotoData,
+                              let uiImage = UIImage(data: data) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(4)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else {
+                        VStack(spacing: 6) {
+                            Image(systemName: "figure.walk")
+                                .font(.system(size: 28))
+                                .foregroundStyle(AppColors.mutedCaption.opacity(0.6))
+                            Text("No Photo")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(AppColors.mutedCaption)
+                        }
+                    }
+                }
+                .frame(width: 96, height: 132)
+
+                // Picker Actions
+                VStack(alignment: .leading, spacing: 8) {
+                    PhotosPicker(
+                        selection: $sidePhotoPickerItem,
+                        matching: .images
+                    ) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "photo.on.rectangle")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Choose from Photos")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(AppColors.primaryBlack)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        Button {
+                            activeCameraTarget = .sideBody
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "camera")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("Take Photo")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Spacer()
+                            }
+                            .foregroundStyle(AppColors.espressoTitle)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(AppColors.cardBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(AppColors.inputBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            if let sampleImg = UIImage(named: "mock_result_2") ?? UIImage(named: "mock_result_1"),
+                               let jpeg = sampleImg.jpegData(compressionQuality: 0.85) {
+                                selectedSideBodyPhotoData = jpeg
+                            }
+                        } label: {
+                            Text("Use Sample")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AppColors.espressoTitle)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(AppColors.circularButtonBackground)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        if selectedSideBodyPhotoData != nil {
+                            Button {
+                                selectedSideBodyPhotoData = nil
+                            } label: {
+                                Text("Clear")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(AppColors.destructiveRed)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(AppColors.cardBackground.opacity(0.55))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(AppColors.inputBorder, lineWidth: 1)
+                    )
+            )
+        }
+    }
+
     // MARK: - Logic & Actions
     
     /// Loads values from the persistent SwiftData UserProfile if one already exists.
@@ -675,10 +977,37 @@ struct TemporaryProfileFormSheet: View {
             if let season = existing.colorSeason {
                 selectedColorSeason = season
             }
+            if let faceData = existing.facePhotoData {
+                selectedFacePhotoData = faceData
+            }
             if let frontData = existing.frontBodyPhotoData {
                 selectedFrontBodyPhotoData = frontData
             }
+            if let sideData = existing.sideBodyPhotoData {
+                selectedSideBodyPhotoData = sideData
+            }
         }
+    }
+
+    private func loadPickedFacePhoto(from item: PhotosPickerItem) async {
+        defer { facePhotoPickerItem = nil }
+        isProcessingFacePhoto = true
+        defer { isProcessingFacePhoto = false }
+
+        guard let rawData = try? await item.loadTransferable(type: Data.self) else { return }
+        if let encodedData = ReferenceImageEncoder.makeJPEGData(from: rawData) {
+            selectedFacePhotoData = encodedData
+        } else if let uiImage = UIImage(data: rawData) {
+            await processSelectedFaceUIImage(uiImage)
+        }
+    }
+
+    private func processSelectedFaceUIImage(_ uiImage: UIImage) async {
+        isProcessingFacePhoto = true
+        let normalized = ImageOrientationHelper.fixOrientation(image: uiImage)
+        selectedFacePhotoData = normalized.jpegData(compressionQuality: 0.85)
+            ?? normalized.pngData()
+        isProcessingFacePhoto = false
     }
 
     private func loadPickedFrontPhoto(from item: PhotosPickerItem) async {
@@ -695,6 +1024,27 @@ struct TemporaryProfileFormSheet: View {
             ?? uiImage.pngData()
         selectedFrontBodyPhotoData = processedData
         isProcessingFrontPhoto = false
+    }
+
+    private func loadPickedSidePhoto(from item: PhotosPickerItem) async {
+        defer { sidePhotoPickerItem = nil }
+        isProcessingSidePhoto = true
+        defer { isProcessingSidePhoto = false }
+
+        guard let rawData = try? await item.loadTransferable(type: Data.self) else { return }
+        if let encodedData = ReferenceImageEncoder.makeJPEGData(from: rawData) {
+            selectedSideBodyPhotoData = encodedData
+        } else if let uiImage = UIImage(data: rawData) {
+            await processSelectedSideUIImage(uiImage)
+        }
+    }
+
+    private func processSelectedSideUIImage(_ uiImage: UIImage) async {
+        isProcessingSidePhoto = true
+        let normalized = ImageOrientationHelper.fixOrientation(image: uiImage)
+        selectedSideBodyPhotoData = normalized.jpegData(compressionQuality: 0.85)
+            ?? normalized.pngData()
+        isProcessingSidePhoto = false
     }
     
     /// Generates a snippet showing the exact directives the model will receive.
@@ -725,7 +1075,9 @@ struct TemporaryProfileFormSheet: View {
         profile.bodyType = selectedBodyType
         profile.torsoBalance = selectedTorsoBalance
         profile.colorSeason = selectedColorSeason
+        profile.facePhotoData = selectedFacePhotoData
         profile.frontBodyPhotoData = selectedFrontBodyPhotoData
+        profile.sideBodyPhotoData = selectedSideBodyPhotoData
         if profile.styleVision == nil {
             profile.styleVision = .confident
         }
@@ -739,7 +1091,7 @@ struct TemporaryProfileFormSheet: View {
         
         do {
             try modelContext.save()
-            print("✅ [TemporaryProfileFormSheet] Saved Profile: Body=\(selectedBodyType.rawValue), Torso=\(selectedTorsoBalance.rawValue), ColorSeason=\(selectedColorSeason.rawValue), FrontBodyScan=\(selectedFrontBodyPhotoData?.count ?? 0) bytes")
+            print("✅ [TemporaryProfileFormSheet] Saved Profile: Body=\(selectedBodyType.rawValue), Torso=\(selectedTorsoBalance.rawValue), ColorSeason=\(selectedColorSeason.rawValue), FaceScan=\(selectedFacePhotoData?.count ?? 0) bytes, FrontBodyScan=\(selectedFrontBodyPhotoData?.count ?? 0) bytes, SideBodyScan=\(selectedSideBodyPhotoData?.count ?? 0) bytes")
             
             onSave?(profile)
             
@@ -757,9 +1109,10 @@ struct TemporaryProfileFormSheet: View {
     }
 }
 
-// MARK: - Native Camera Wrapper for Debug Front Body Scan
+// MARK: - Native Camera Wrapper for Debug Scan Photos
 
-private struct DebugFrontCameraPicker: UIViewControllerRepresentable {
+private struct DebugCameraPicker: UIViewControllerRepresentable {
+    var preferredCameraDevice: UIImagePickerController.CameraDevice = .rear
     var onImagePicked: (UIImage) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -767,6 +1120,9 @@ private struct DebugFrontCameraPicker: UIViewControllerRepresentable {
         let picker = UIImagePickerController()
         picker.sourceType = .camera
         picker.cameraCaptureMode = .photo
+        if UIImagePickerController.isCameraDeviceAvailable(preferredCameraDevice) {
+            picker.cameraDevice = preferredCameraDevice
+        }
         picker.delegate = context.coordinator
         return picker
     }
@@ -778,9 +1134,9 @@ private struct DebugFrontCameraPicker: UIViewControllerRepresentable {
     }
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let parent: DebugFrontCameraPicker
+        let parent: DebugCameraPicker
 
-        init(parent: DebugFrontCameraPicker) {
+        init(parent: DebugCameraPicker) {
             self.parent = parent
         }
 
